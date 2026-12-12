@@ -323,6 +323,21 @@ button { font-family: inherit; color: inherit; }
 .audio-toggle.off .switch { background: rgba(148, 180, 220, .22); }
 .audio-toggle.off .switch::after { left: 3px; background: #8fa1bd; }
 .audio-hint { margin: 12px 0 0; font-size: 12px; color: rgba(143, 161, 189, .72); }
+.audio-volume { display: flex; align-items: center; gap: 16px; margin-top: 14px; }
+.audio-volume label { flex: none; font-size: 12px; color: var(--muted); }
+.audio-volume input[type="range"] {
+  flex: 1; height: 4px; -webkit-appearance: none; appearance: none; cursor: pointer;
+  border-radius: 999px; background: linear-gradient(90deg, rgba(90, 225, 205, .55), rgba(125, 140, 255, .4));
+  outline: none;
+}
+.audio-volume input[type="range"]::-webkit-slider-thumb {
+  -webkit-appearance: none; appearance: none; width: 16px; height: 16px; border-radius: 50%;
+  background: var(--accent); border: none; box-shadow: 0 0 0 4px rgba(90, 225, 205, .18);
+}
+.audio-volume input[type="range"]::-moz-range-thumb {
+  width: 16px; height: 16px; border-radius: 50%; border: none;
+  background: var(--accent); box-shadow: 0 0 0 4px rgba(90, 225, 205, .18);
+}
 
 .start-panel {
   margin-top: 42px; display: flex; align-items: center; justify-content: space-between;
