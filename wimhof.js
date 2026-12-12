@@ -34,6 +34,7 @@
     sound: true,
     voice: true,
     beats: true,
+    beatsVolume: 0.35,
     audio: null,
     beatsNodes: null,
     records: [],
@@ -68,6 +69,7 @@
     sessionSound: $('sessionSound'),
     voiceToggle: $('voiceToggle'),
     beatsToggle: $('beatsToggle'),
+    beatsVolume: $('beatsVolume'),
     againBtn: $('againBtn'),
     settingsBtn: $('settingsBtn'),
     statRounds: $('statRounds'),
@@ -152,60 +154,122 @@
     tone(659.25, 1.8, 0.022);
   }
 
-  // Бинауральные биты: 200 Гц слева, 204 Гц справа → разница 4 Гц (тета).
+  // Бинауральные биты: тёплый низкий тембр.
+  // 180 Гц слева / 186 Гц справа → разница 6 Гц (тета-ритм, расслабление).
+  // Низкочастотный фильтр убирает резкость, подложка 90 Гц даёт мягкость.
   // Слышны только в наушниках — по одному каналу в каждое ухо.
+  function beatsMasterTarget() {
+    return Math.max(0.0001, 0.25 * state.beatsVolume);
+  }
+
   function startBeats() {
     if (!state.sound || !state.beats) return;
     const ctx = ensureAudio();
     if (!ctx) return;
     if (state.beatsNodes) return;
 
-    const master = ctx.createGain();
-    master.gain.setValueAtTime(0.0001, ctx.currentTime);
-    master.gain.linearRampToValueAtTime(0.14, ctx.currentTime + 2.5);
-    master.connect(ctx.destination);
+    const now = ctx.currentTime;
+
+    // fade — только плавное появление/затухание, 0 → 1
+    const fade = ctx.createGain();
+    fade.gain.value = 0.0001;
+    fade.gain.linearRampToValueAtTime(1, now + 5);
+    fade.connect(ctx.destination);
+
+    // vol — громкость, задаётся напрямую (без чтения value)
+    const vol = ctx.createGain();
+    vol.gain.value = beatsMasterTarget();
+    vol.connect(fade);
+
+    // медленное «дыхание» громкости — как мягкая волна
+    const mod = ctx.createGain();
+    mod.gain.value = 1;
+    mod.connect(vol);
+
+    const lowpass = ctx.createBiquadFilter();
+    lowpass.type = 'lowpass';
+    lowpass.frequency.value = 620;
+    lowpass.Q.value = 0.3;
+    lowpass.connect(mod);
+
+    const oscs = [];
 
     const makeChannel = (freq, pan) => {
       const osc = ctx.createOscillator();
       osc.type = 'sine';
       osc.frequency.value = freq;
       const gain = ctx.createGain();
-      gain.gain.value = 0.5;
-      let last = gain;
+      gain.gain.value = 0.42;
+      let tail = gain;
       if (ctx.createStereoPanner) {
         const panner = ctx.createStereoPanner();
         panner.pan.value = pan;
         gain.connect(panner);
-        last = panner;
+        tail = panner;
       }
-      last.connect(master);
+      tail.connect(lowpass);
       osc.connect(gain);
       osc.start();
+      oscs.push(osc);
       return { osc, gain };
     };
 
-    state.beatsNodes = {
-      master,
-      left: makeChannel(200, -1),
-      right: makeChannel(204, 1),
-    };
+    const left = makeChannel(180, -1);
+    const right = makeChannel(186, 1);
+
+    // тёплая подложка без бита
+    const padGain = ctx.createGain();
+    padGain.gain.value = 0.22;
+    padGain.connect(lowpass);
+    [90, 90.6].forEach((f) => {
+      const osc = ctx.createOscillator();
+      osc.type = 'sine';
+      osc.frequency.value = f;
+      osc.connect(padGain);
+      osc.start();
+      oscs.push(osc);
+    });
+
+    const lfo = ctx.createOscillator();
+    lfo.frequency.value = 0.07;
+    const lfoGain = ctx.createGain();
+    lfoGain.gain.value = 0.25;
+    lfo.connect(lfoGain).connect(mod.gain);
+    lfo.start();
+    oscs.push(lfo);
+
+    state.beatsNodes = { fade, vol, mod, left, right, oscs };
   }
 
-  function stopBeats(fade = 0.4) {
+  function stopBeats(fade = 0.6) {
     const nodes = state.beatsNodes;
     state.beatsNodes = null;
     if (!nodes || !state.audio) return;
     const ctx = state.audio;
     try {
       const now = ctx.currentTime;
-      const gain = nodes.master.gain;
-      gain.cancelScheduledValues(now);
-      gain.setValueAtTime(Math.max(0.0001, gain.value), now);
-      gain.linearRampToValueAtTime(0.0001, now + fade);
-      const stopAt = now + fade + 0.05;
-      nodes.left.osc.stop(stopAt);
-      nodes.right.osc.stop(stopAt);
+      const gain = nodes.fade.gain;
+      // cancelAndHold сохраняет текущую громкость — без скачков и клиппинга
+      if (gain.cancelAndHoldAtTime) gain.cancelAndHoldAtTime(now);
+      else gain.cancelScheduledValues(now);
+      gain.setTargetAtTime(0.0001, now, fade / 3);
+      const stopAt = now + fade + 0.4;
+      nodes.oscs.forEach((osc) => {
+        try { osc.stop(stopAt); } catch (e) { /* уже остановлен */ }
+      });
     } catch (e) { /* ignore */ }
+  }
+
+  function setBeatsVolume(value) {
+    state.beatsVolume = Math.max(0, Math.min(1, value));
+    if (state.beatsNodes && state.audio) {
+      const now = state.audio.currentTime;
+      try {
+        state.beatsNodes.vol.gain.setTargetAtTime(beatsMasterTarget(), now, 0.08);
+      } catch (e) { /* ignore */ }
+    }
+    if (ui.beatsVolume) ui.beatsVolume.value = String(Math.round(state.beatsVolume * 100));
+    persist();
   }
 
   function loadVoices() {
@@ -335,6 +399,7 @@
         sound: state.sound,
         voice: state.voice,
         beats: state.beats,
+        beatsVolume: state.beatsVolume,
       }));
     } catch (e) { /* ignore */ }
   }
@@ -371,6 +436,10 @@
   ui.sessionSound.addEventListener('click', () => setSound(!state.sound));
   if (ui.voiceToggle) ui.voiceToggle.addEventListener('click', () => setVoice(!state.voice));
   if (ui.beatsToggle) ui.beatsToggle.addEventListener('click', () => setBeats(!state.beats));
+  if (ui.beatsVolume) {
+    ui.beatsVolume.value = String(Math.round(state.beatsVolume * 100));
+    ui.beatsVolume.addEventListener('input', () => setBeatsVolume(Number(ui.beatsVolume.value) / 100));
+  }
 
   // ---------- Фазы ----------
   function setPhase(phase, duration) {
@@ -738,6 +807,7 @@
       if ([3, 5, 10].includes(saved.rounds)) selectRounds(saved.rounds);
       if (saved.voice === false) setVoice(false);
       if (saved.beats === false) setBeats(false);
+      if (typeof saved.beatsVolume === 'number') setBeatsVolume(saved.beatsVolume);
       if (saved.sound === false) setSound(false);
     }
   } catch (e) { /* ignore */ }
