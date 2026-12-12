@@ -34,9 +34,9 @@
     sound: true,
     voice: true,
     beats: true,
-    beatsVolume: 0.35,
+    beatsVolume: 0.6,
     audio: null,
-    beatsNodes: null,
+    musicEl: null,
     records: [],
     startedAt: 0,
     raf: 0,
@@ -154,120 +154,85 @@
     tone(659.25, 1.8, 0.022);
   }
 
-  // Бинауральные биты: тёплый низкий тембр.
-  // 180 Гц слева / 186 Гц справа → разница 6 Гц (тета-ритм, расслабление).
-  // Низкочастотный фильтр убирает резкость, подложка 90 Гц даёт мягкость.
-  // Слышны только в наушниках — по одному каналу в каждое ухо.
-  function beatsMasterTarget() {
-    return Math.max(0.0001, 0.25 * state.beatsVolume);
+  // ---------- Расслабляющий фон ----------
+  // Готовый эмбиент-трек (CC0, freesound.org), играет по кругу.
+  // Громкость идёт через Web Audio gain — работает и на iPhone.
+  const MUSIC_SRC = 'audio/ambient.mp3';
+  let musicStopTimer = 0;
+
+  function musicGain(el) {
+    try {
+      const ctx = ensureAudio();
+      if (!ctx) return null;
+      if (!el._gain) {
+        const src = ctx.createMediaElementSource(el);
+        const gain = ctx.createGain();
+        src.connect(gain).connect(ctx.destination);
+        gain.gain.value = 0;
+        el._gain = gain;
+      }
+      if (ctx.state === 'suspended') ctx.resume().catch(() => {});
+      return el._gain;
+    } catch (e) {
+      return null;
+    }
+  }
+
+  function setMusicLevel(el, value, ms) {
+    const level = Math.max(0, Math.min(1, value));
+    const gain = el._gain;
+    if (gain && state.audio) {
+      const now = state.audio.currentTime;
+      try {
+        if (gain.gain.cancelAndHoldAtTime) gain.gain.cancelAndHoldAtTime(now);
+        else gain.gain.cancelScheduledValues(now);
+        if (ms <= 0) gain.gain.setValueAtTime(level, now);
+        else gain.gain.linearRampToValueAtTime(level, now + ms / 1000);
+      } catch (e) { /* ignore */ }
+    } else {
+      el.volume = level;
+    }
   }
 
   function startBeats() {
     if (!state.sound || !state.beats) return;
-    const ctx = ensureAudio();
-    if (!ctx) return;
-    if (state.beatsNodes) return;
-
-    const now = ctx.currentTime;
-
-    // fade — только плавное появление/затухание, 0 → 1
-    const fade = ctx.createGain();
-    fade.gain.value = 0.0001;
-    fade.gain.linearRampToValueAtTime(1, now + 5);
-    fade.connect(ctx.destination);
-
-    // vol — громкость, задаётся напрямую (без чтения value)
-    const vol = ctx.createGain();
-    vol.gain.value = beatsMasterTarget();
-    vol.connect(fade);
-
-    // медленное «дыхание» громкости — как мягкая волна
-    const mod = ctx.createGain();
-    mod.gain.value = 1;
-    mod.connect(vol);
-
-    const lowpass = ctx.createBiquadFilter();
-    lowpass.type = 'lowpass';
-    lowpass.frequency.value = 620;
-    lowpass.Q.value = 0.3;
-    lowpass.connect(mod);
-
-    const oscs = [];
-
-    const makeChannel = (freq, pan) => {
-      const osc = ctx.createOscillator();
-      osc.type = 'sine';
-      osc.frequency.value = freq;
-      const gain = ctx.createGain();
-      gain.gain.value = 0.42;
-      let tail = gain;
-      if (ctx.createStereoPanner) {
-        const panner = ctx.createStereoPanner();
-        panner.pan.value = pan;
-        gain.connect(panner);
-        tail = panner;
-      }
-      tail.connect(lowpass);
-      osc.connect(gain);
-      osc.start();
-      oscs.push(osc);
-      return { osc, gain };
-    };
-
-    const left = makeChannel(180, -1);
-    const right = makeChannel(186, 1);
-
-    // тёплая подложка без бита
-    const padGain = ctx.createGain();
-    padGain.gain.value = 0.22;
-    padGain.connect(lowpass);
-    [90, 90.6].forEach((f) => {
-      const osc = ctx.createOscillator();
-      osc.type = 'sine';
-      osc.frequency.value = f;
-      osc.connect(padGain);
-      osc.start();
-      oscs.push(osc);
-    });
-
-    const lfo = ctx.createOscillator();
-    lfo.frequency.value = 0.07;
-    const lfoGain = ctx.createGain();
-    lfoGain.gain.value = 0.25;
-    lfo.connect(lfoGain).connect(mod.gain);
-    lfo.start();
-    oscs.push(lfo);
-
-    state.beatsNodes = { fade, vol, mod, left, right, oscs };
+    if (!state.musicEl) {
+      const el = new Audio(MUSIC_SRC);
+      el.loop = true;
+      el.preload = 'auto';
+      el.addEventListener('error', () => {
+        if (state.musicEl === el) state.musicEl = null;
+      });
+      state.musicEl = el;
+    }
+    const el = state.musicEl;
+    clearTimeout(musicStopTimer);
+    musicGain(el);
+    setMusicLevel(el, 0, 0);
+    if (el.paused) {
+      const played = el.play();
+      if (played && played.catch) played.catch(() => {});
+    }
+    setMusicLevel(el, state.beatsVolume, 2500);
   }
 
-  function stopBeats(fade = 0.6) {
-    const nodes = state.beatsNodes;
-    state.beatsNodes = null;
-    if (!nodes || !state.audio) return;
-    const ctx = state.audio;
-    try {
-      const now = ctx.currentTime;
-      const gain = nodes.fade.gain;
-      // cancelAndHold сохраняет текущую громкость — без скачков и клиппинга
-      if (gain.cancelAndHoldAtTime) gain.cancelAndHoldAtTime(now);
-      else gain.cancelScheduledValues(now);
-      gain.setTargetAtTime(0.0001, now, fade / 3);
-      const stopAt = now + fade + 0.4;
-      nodes.oscs.forEach((osc) => {
-        try { osc.stop(stopAt); } catch (e) { /* уже остановлен */ }
-      });
-    } catch (e) { /* ignore */ }
+  function stopBeats(fade = 0.8) {
+    const el = state.musicEl;
+    if (!el) return;
+    if (el.paused) {
+      setMusicLevel(el, 0, 0);
+      return;
+    }
+    setMusicLevel(el, 0, fade * 1000);
+    clearTimeout(musicStopTimer);
+    musicStopTimer = setTimeout(() => { el.pause(); }, fade * 1000 + 120);
   }
 
   function setBeatsVolume(value) {
     state.beatsVolume = Math.max(0, Math.min(1, value));
-    if (state.beatsNodes && state.audio) {
-      const now = state.audio.currentTime;
-      try {
-        state.beatsNodes.vol.gain.setTargetAtTime(beatsMasterTarget(), now, 0.08);
-      } catch (e) { /* ignore */ }
-    }
+    const el = state.musicEl;
+    if (el && !el.paused) setMusicLevel(el, state.beatsVolume, 120);
+    else if (el) setMusicLevel(el, state.beatsVolume, 0);
     if (ui.beatsVolume) ui.beatsVolume.value = String(Math.round(state.beatsVolume * 100));
     persist();
   }
